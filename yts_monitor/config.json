@@ -1,0 +1,59 @@
+{
+  "base_url": "https://yts.pw",
+  "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36",
+  "request_delay_seconds": 1.5,
+  "request_timeout_seconds": 30,
+
+  "scan": {
+    "max_browse_pages": 5,
+    "max_browse_pages_first_run": 1,
+    "recheck_after_hours": 20
+  },
+
+  "filters": {
+    "excluded_genres": ["Documentary", "Animation"],
+    "min_rating": 5.0,
+    "low_rating_band": { "from_rating": 5.0, "to_rating": 6.0, "min_votes": 500 },
+    "min_votes": 200,
+    "main_genre_mode": "first_listed",
+    "main_genre_exclusions": [
+      { "genre": "Drama",     "allow_if_rating_above": 8.5, "allow_if_votes_above": 2000 },
+      { "genre": "Biography", "allow_if_rating_above": 8.5, "allow_if_votes_above": 2000 }
+    ],
+    "non_english": { "min_rating": 8.0, "min_votes": 400 }
+  },
+
+  "quality_preference": [
+    { "resolution": "2160p" },
+    { "resolution": "1080p", "source": "WEB", "codec": "x265" },
+    { "resolution": "1080p", "codec": "x265" },
+    { "resolution": "1080p" },
+    { "resolution": "720p" },
+    { "resolution": "480p" }
+  ],
+
+  "upgrades": {
+    "watch_days": 60,
+    "recheck_every_days": 3
+  },
+
+  "notifications": true,
+
+  "pending_upload": {
+    "wait_max_days": 7,
+    "patterns": [
+      "(?:2160p|4k)[^<>]{0,80}?(?:upload|coming soon|processing|in progress)",
+      "(?:upload(?:ing)?|coming soon|processing)[^<>]{0,80}?(?:2160p|4k)"
+    ]
+  },
+
+  "delivery": {
+    "mode": "folder",
+    "adb_path": "adb",
+    "adb_serial": "",
+    "adb_remote_dir": "/sdcard/Download",
+    "folder_path": "~/Downloads"
+  },
+
+  "data_dir": "../data/yts_monitor"
+}
