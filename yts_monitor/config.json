@@ -11,7 +11,7 @@
   },
 
   "filters": {
-    "excluded_genres": ["Documentary", "Animation"],
+    "excluded_genres": ["Documentary", "Animation", "Music", "Musical"],
     "min_rating": 5.0,
     "low_rating_band": { "from_rating": 5.0, "to_rating": 6.0, "min_votes": 500 },
     "min_votes": 200,

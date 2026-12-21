@@ -21,7 +21,7 @@ pip install -r requirements.txt
 1. Reads the **Latest** and **Popular YTS Downloads** sections of `https://yts.pw/home`. The *Upcoming* section is ignored. Popular movies go through the same filters, quality choice and no-repeat rules as everything else.
 2. Also walks `/browse-movies` (the same "latest" list, paged) until it reaches movies it has already seen, so nothing gets missed between runs (at most `scan.max_browse_pages` pages, and only 1 page on the very first run).
 3. Opens each new movie page and applies the filters:
-   - Excluded: any **Documentary** or **Animation** genre.
+   - Excluded: any **Documentary**, **Animation**, **Music**, or **Musical** genre.
    - Excluded: IMDb rating **< 5**, or no IMDb rating.
    - Excluded: rating **between 5 and 6** (both included) with **< 500 votes**.
    - Excluded: rating above 6 with **< 200 votes**.
