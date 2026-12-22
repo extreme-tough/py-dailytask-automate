@@ -16,7 +16,7 @@ from . import rules
 from .delivery import Delivery
 from .history import History
 from .notify import toast
-from .scraper import ListedMovie, Movie, YtsClient
+from .scraper import ListedMovie, Movie, Torrent, Upload, YtsClient
 from .state import State, hours_since, now_iso
 
 log = logging.getLogger("yts_monitor")
@@ -88,7 +88,7 @@ class Monitor:
             if not new:          # caught up with what earlier runs already saw
                 break
 
-        # Movies waiting for a 2160p upload are re-checked even if no longer listed.
+        # Movies queued for a better version are re-checked on every run, listed or not.
         # Movies downloaded below 2160p are re-checked for a higher resolution every few days
         # for a while after their first download (yts.pw usually also re-lists a movie when
         # it gets a new torrent, which is caught by the listing above).
@@ -101,7 +101,7 @@ class Monitor:
                 continue
             downloads = rec.get("downloads", [])
             due = False
-            if rec.get("status") == "waiting_2160p":
+            if rec.get("status") == "waiting":
                 due = True
             elif (downloads and self.state.best_downloaded_res(slug) < 2160
                   and hours_since(downloads[0]["at"]) <= watch_days * 24
@@ -119,7 +119,7 @@ class Monitor:
         if rec is None:
             return True
         status = rec.get("status")
-        if status == "waiting_2160p":
+        if status == "waiting":
             return True
         if status == "excluded" and str(rec.get("reason", "")).startswith(rules.PERMANENT_REASONS):
             return False
@@ -128,6 +128,21 @@ class Monitor:
         # Excluded for rating/votes, downloaded below 2160p, or no usable torrent:
         # look again, but at most once per recheck window.
         return hours_since(rec.get("last_checked")) >= self.cfg["scan"]["recheck_after_hours"]
+
+    # ------------------------------------------------- queue for better uploads
+    def wait_expired(self, rec: dict) -> bool:
+        days = self.cfg["pending_upload"]["wait_max_days"]
+        return bool(rec.get("waiting_since")) and hours_since(rec["waiting_since"]) >= days * 24
+
+    def upload_to_wait_for(self, m: Movie, best: Torrent | None, have_res: int, rec: dict) -> Upload | None:
+        uploads = list(m.uploading)
+        # The version we queued for still counts if its progress bar has disappeared
+        # but the finished torrent isn't there yet.
+        if rec.get("status") == "waiting" and rec.get("waiting_for"):
+            w = rec["waiting_for"]
+            uploads.append(Upload(w["resolution"], w["codec"]))
+        better = [u for u in uploads if rules.is_better(u, best, have_res)]
+        return max(better, key=lambda u: (u.res_value, u.codec == "x265"), default=None)
 
     # ----------------------------------------------------------- per movie
     def process(self, lm: ListedMovie) -> None:
@@ -147,24 +162,32 @@ class Monitor:
         if reason:
             log.info("EXCLUDE  %s: %s [%s]", tag, reason, rating_txt)
             self.summary["excluded"].append(f"{tag}: {reason}")
-            self.state.upsert(m.slug, status="excluded", reason=reason, **base)
+            self.state.upsert(m.slug, status="excluded", reason=reason,
+                              waiting_since=None, waiting_for=None, **base)
             return
 
-        # Wait for an announced 2160p only if we have nothing yet for this movie;
-        # if we already hold a lower quality, the finished 2160p arrives as an upgrade.
-        if m.pending_2160p and not have_res:
-            since = rec.get("waiting_since") or now_iso()
-            waited_days = hours_since(since) / 24
-            limit = self.cfg["pending_upload"]["wait_max_days"]
-            if waited_days < limit:
-                log.info("WAIT     %s: 2160p is still uploading (waiting %.1f of %d days)",
-                         tag, waited_days, limit)
-                self.summary["waiting"].append(tag)
-                self.state.upsert(m.slug, status="waiting_2160p", waiting_since=since, **base)
-                return
-            log.info("%s: waited %d days for 2160p, falling back to best available", tag, limit)
-
         best = rules.best_torrent(m.torrents, self.prefs)
+
+        # A better version is being uploaded: queue the movie instead of downloading now.
+        # Each movie gets one waiting period; once it has run out, take what is available.
+        target = None if rec.get("wait_given_up") else self.upload_to_wait_for(m, best, have_res, rec)
+        if target:
+            since = rec.get("waiting_since") or now_iso()
+            limit = self.cfg["pending_upload"]["wait_max_days"]
+            if not self.wait_expired(rec):
+                pct = f" ({target.percent}% uploaded)" if target.percent is not None else ""
+                msg = (f"{tag}: waiting for {target.label}{pct}, available now: "
+                       f"{best.label if best else 'nothing'}, day {int(hours_since(since) / 24) + 1} of {limit}")
+                log.info("WAIT     %s", msg)
+                self.summary["waiting"].append(msg)
+                self.state.upsert(m.slug, status="waiting", waiting_since=since,
+                                  waiting_for=dict(resolution=target.resolution, codec=target.codec), **base)
+                return
+            log.info("GIVE UP  %s: %s was not uploaded within %d days, removed from the queue",
+                     tag, target.label, limit)
+            base["wait_given_up"] = True
+        base.update(waiting_since=None, waiting_for=None)
+
         if best is None:
             log.info("SKIP     %s: no torrent matches the quality preferences (%s)",
                      tag, ", ".join(t.label for t in m.torrents) or "no torrents")
@@ -196,7 +219,7 @@ class Monitor:
         local = self.torrent_dir / fname
         local.write_bytes(data)
 
-        rec = self.state.upsert(m.slug, status="downloaded", waiting_since=None, **base)
+        rec = self.state.upsert(m.slug, status="downloaded", **base)
         rec["downloads"].append(dict(hash=best.info_hash, label=best.label, res_value=best.res_value,
                                      size=best.size, file=fname, at=now_iso()))
         self.state.queue.append(str(local))
@@ -233,12 +256,17 @@ class Monitor:
             except Exception as e:  # keep going with the other movies
                 log.exception("ERROR    %s: %s", lm.url, e)
                 self.summary["errors"].append(f"{lm.title}: {e}")
+                rec = self.state.movie(lm.slug) or {}
+                if rec.get("status") == "waiting" and self.wait_expired(rec):
+                    log.info("GIVE UP  %s: page unavailable and waiting time is over", lm.title)
+                    rec.update(status="downloaded" if rec["downloads"] else "no_match",
+                               waiting_since=None, waiting_for=None, wait_given_up=True)
         if not self.dry:
             self.flush_queue()
             self.state.save()
 
         s = self.summary
-        log.info("=== Done: %d new, %d upgraded to higher resolution, %d waiting for 2160p, "
+        log.info("=== Done: %d new, %d upgraded to higher resolution, %d waiting for a better version, "
                  "%d excluded, %d skipped, %d errors ===",
                  len(s["downloaded"]), len(s["upgraded"]), len(s["waiting"]), len(s["excluded"]),
                  len(s["skipped"]), len(s["errors"]))
@@ -246,6 +274,8 @@ class Monitor:
             log.info("  NEW      %s", line)
         for line in s["upgraded"]:
             log.info("  UPGRADE  %s", line)
+        for line in s["waiting"]:
+            log.info("  WAITING  %s", line)
         self.notify()
         return 1 if s["errors"] and not s["downloaded"] and len(s["errors"]) == len(candidates) else 0
 
@@ -266,12 +296,17 @@ class Monitor:
     def check_single(self, url: str) -> int:
         m = self.client.movie(url)
         print(f"{m.title} ({m.year})  imdb={m.imdb_code}  rating={m.rating}  votes={m.votes}")
-        print(f"genres: {m.genres}   language: {m.language}   2160p pending upload: {m.pending_2160p}")
+        print(f"genres: {m.genres}   language: {m.language}")
+        print("being uploaded:", ", ".join(f"{u.label} {u.percent}%" for u in m.uploading) or "nothing")
         for t in m.torrents:
             print(f"  {t.label:28} {t.size:>10}  rank={rules.rank(t, self.prefs)}  {t.url}")
         print("exclusion:", rules.exclusion_reason(m, self.cfg["filters"]))
         best = rules.best_torrent(m.torrents, self.prefs)
-        print("would pick:", best.label if best else None)
+        have_res = self.state.best_downloaded_res(m.slug)
+        target = self.upload_to_wait_for(m, best, have_res, self.state.movie(m.slug) or {})
+        print("best available:", best.label if best else None)
+        print("already downloaded:", f"{have_res}p" if have_res else "no")
+        print("would wait for:", target.label if target else "nothing")
         return 0
 
 

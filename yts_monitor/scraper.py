@@ -34,6 +34,22 @@ class Torrent:
         return f"{self.resolution}.{self.source}{self.extra}"
 
 
+@dataclass(frozen=True)
+class Upload:
+    """A version the site shows with a progress bar: still being uploaded."""
+    resolution: str
+    codec: str               # "x265" if the site says so, else ""
+    percent: int | None = None
+
+    @property
+    def res_value(self) -> int:
+        return RES_ORDER.get(self.resolution, 0)
+
+    @property
+    def label(self) -> str:
+        return self.resolution + (f".{self.codec}" if self.codec else "")
+
+
 @dataclass
 class Movie:
     slug: str
@@ -46,7 +62,7 @@ class Movie:
     imdb_code: str = ""
     language: str = "English"
     torrents: list[Torrent] = field(default_factory=list)
-    pending_2160p: bool = False
+    uploading: list[Upload] = field(default_factory=list)
 
 
 @dataclass
@@ -61,7 +77,6 @@ class YtsClient:
         self.base = cfg["base_url"].rstrip("/")
         self.delay = float(cfg.get("request_delay_seconds", 1.5))
         self.timeout = float(cfg.get("request_timeout_seconds", 30))
-        self.pending_patterns = [re.compile(p, re.I) for p in cfg["pending_upload"]["patterns"]]
         self.session = requests.Session()
         self.session.headers.update({
             "User-Agent": cfg["user_agent"],
@@ -166,22 +181,8 @@ class YtsClient:
             t = _parse_torrent_block(block, self.base)
             if t:
                 m.torrents.append(t)
-            elif _block_resolution(block) == "2160p":
-                # 2160p entry shown but no download link yet -> still uploading
-                m.pending_2160p = True
-
-        if not any(t.resolution == "2160p" for t in m.torrents):
-            m.pending_2160p = m.pending_2160p or self._mentions_pending_2160p(info, soup)
+        m.uploading = _parse_uploads(info)
         return m
-
-    def _mentions_pending_2160p(self, info: Tag, soup: BeautifulSoup) -> bool:
-        # Only look at the movie's own info/download areas, never at user comments.
-        chunks = [str(info)]
-        modal = soup.select_one("div.modal-download")
-        if modal:
-            chunks.append(str(modal))
-        text = "\n".join(chunks)
-        return any(p.search(text) for p in self.pending_patterns)
 
     def download_torrent(self, t: Torrent) -> tuple[bytes, str | None]:
         r = self.get(t.url)
@@ -219,6 +220,24 @@ def _parse_language(info: Tag, soup: BeautifulSoup) -> str:
 def _block_resolution(block: Tag) -> str:
     q = block.select_one(".modal-quality")
     return q.get_text(strip=True) if q else ""
+
+
+def _parse_uploads(info: Tag) -> list[Upload]:
+    """Unfinished uploads are listed under 'Available in' as
+    <span>1080p: <progress value="88" max="100"></progress> 88%</span>
+    (twice: desktop and mobile layout)."""
+    found: dict[tuple[str, str], Upload] = {}
+    for bar in info.select("progress"):
+        text = bar.parent.get_text("", strip=True) if bar.parent.name == "span" else str(bar.previous_sibling or "")
+        res = re.search(r"\b(\d{3,4}p)", text)
+        if not res:
+            log.warning("Unrecognised upload progress entry: %r", text[:80])
+            continue
+        codec = "x265" if "x265" in text.lower() else ""
+        percent = _to_float(bar.get("value", ""))
+        found.setdefault((res.group(1), codec),
+                         Upload(res.group(1), codec, None if percent is None else int(percent)))
+    return list(found.values())
 
 
 def _parse_torrent_block(block: Tag, base: str) -> Torrent | None:

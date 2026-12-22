@@ -40,11 +40,7 @@
   "notifications": true,
 
   "pending_upload": {
-    "wait_max_days": 7,
-    "patterns": [
-      "(?:2160p|4k)[^<>]{0,80}?(?:upload|coming soon|processing|in progress)",
-      "(?:upload(?:ing)?|coming soon|processing)[^<>]{0,80}?(?:2160p|4k)"
-    ]
+    "wait_max_days": 30
   },
 
   "delivery": {

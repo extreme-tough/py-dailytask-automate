@@ -1,7 +1,7 @@
 """Exclusion filters and torrent selection."""
 from __future__ import annotations
 
-from .scraper import Movie, Torrent
+from .scraper import Movie, Torrent, Upload
 
 # Reasons that cannot change later -> the movie is never looked at again.
 PERMANENT_REASONS = ("genre:",)
@@ -77,6 +77,16 @@ def rank(t: Torrent, prefs: list[dict]) -> int | None:
         if _matches(t, rule):
             return i
     return None
+
+
+def is_better(u: Upload, best: Torrent | None, have_res: int) -> bool:
+    """Is this unfinished upload worth waiting for, given the best torrent available now
+    and the resolution already downloaded (0 = nothing)?"""
+    if u.res_value <= have_res:
+        return False
+    if best is None or u.res_value > best.res_value:
+        return True
+    return u.res_value == best.res_value and u.codec == "x265" and best.codec != "x265"
 
 
 def best_torrent(torrents: list[Torrent], prefs: list[dict]) -> Torrent | None:
